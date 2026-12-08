@@ -441,9 +441,14 @@ public final class HttpConversionUtil {
             setHttp2Scheme(inHeaders, requestTargetUri, out);
 
             if (!isOriginForm(requestTargetUri) && !isAsteriskForm(requestTargetUri)) {
-                // Attempt to take from HOST header before taking from the request-line
                 String host = inHeaders.getAsString(HttpHeaderNames.HOST);
-                setHttp2Authority(host == null || host.isEmpty() ? requestTargetUri.getAuthority() : host, out);
+                String requestTargetAuthority = requestTargetUri.getAuthority();
+                // The absolute-form request-target authority is authoritative and takes precedence over
+                // a (potentially conflicting) HOST header, per RFC 9112 section 3.2 and RFC 9113 section 8.3.1.
+                // Otherwise take from the HOST header, falling back to the request-line if HOST was empty.
+                boolean absoluteFormAuthority =
+                        requestTargetUri.getScheme() != null && !isNullOrEmpty(requestTargetAuthority);
+                setHttp2Authority(absoluteFormAuthority || isNullOrEmpty(host) ? requestTargetAuthority : host, out);
             }
         } else if (in instanceof HttpResponse) {
             HttpResponse response = (HttpResponse) in;

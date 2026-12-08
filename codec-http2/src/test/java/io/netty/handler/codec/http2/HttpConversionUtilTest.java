@@ -16,6 +16,7 @@
 package io.netty.handler.codec.http2;
 
 import io.netty.handler.codec.http.DefaultHttpHeaders;
+import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
@@ -211,6 +212,79 @@ public class HttpConversionUtilTest {
         assertFalse(outHeaders.contains(proxyConnection));
         assertFalse(outHeaders.contains(TRANSFER_ENCODING));
         assertFalse(outHeaders.contains(UPGRADE));
+    }
+
+    @Test
+    public void absoluteFormRequestTargetAuthorityTakesPrecedenceOverConflictingHost() {
+        HttpRequest msg = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, "http://request-target.example/admin", true);
+        msg.headers().add(HOST, "host-header.example");
+
+        Http2Headers out = HttpConversionUtil.toHttp2Headers(msg, true);
+
+        assertEquals(new AsciiString("/admin"), out.path());
+        assertEquals(new AsciiString("http"), out.scheme());
+        assertEquals(new AsciiString("request-target.example"), out.authority());
+    }
+
+    @Test
+    public void absoluteFormRequestTargetAuthorityMatchingHostIsUnaffected() {
+        HttpRequest msg = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, "http://example.com/admin", true);
+        msg.headers().add(HOST, "example.com");
+
+        Http2Headers out = HttpConversionUtil.toHttp2Headers(msg, true);
+
+        assertEquals(new AsciiString("/admin"), out.path());
+        assertEquals(new AsciiString("http"), out.scheme());
+        assertEquals(new AsciiString("example.com"), out.authority());
+    }
+
+    @Test
+    public void originFormRequestStillUsesHostAsAuthority() {
+        HttpRequest msg = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, "/admin", true);
+        msg.headers().add(HOST, "host-header.example");
+        msg.headers().add(HttpConversionUtil.ExtensionHeaderNames.SCHEME.text(), "http");
+
+        Http2Headers out = HttpConversionUtil.toHttp2Headers(msg, true);
+
+        assertEquals(new AsciiString("/admin"), out.path());
+        assertEquals(new AsciiString("http"), out.scheme());
+        assertEquals(new AsciiString("host-header.example"), out.authority());
+    }
+
+    @Test
+    public void absoluteFormRequestTargetWithUserInfoStripsUserInfoFromAuthority() {
+        HttpRequest msg = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, "http://user:pass@request-target.example/admin", true);
+        msg.headers().add(HOST, "host-header.example");
+
+        Http2Headers out = HttpConversionUtil.toHttp2Headers(msg, true);
+
+        assertEquals(new AsciiString("request-target.example"), out.authority());
+    }
+
+    @Test
+    public void absoluteFormRequestTargetWithIPv6LiteralTakesPrecedenceOverHost() {
+        HttpRequest msg = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, "http://[::1]:8080/admin", true);
+        msg.headers().add(HOST, "host-header.example");
+
+        Http2Headers out = HttpConversionUtil.toHttp2Headers(msg, true);
+
+        assertEquals(new AsciiString("[::1]:8080"), out.authority());
+    }
+
+    @Test
+    public void absoluteFormRequestTargetWithExplicitPortTakesPrecedenceOverHost() {
+        HttpRequest msg = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, "http://request-target.example:8080/admin", true);
+        msg.headers().add(HOST, "host-header.example");
+
+        Http2Headers out = HttpConversionUtil.toHttp2Headers(msg, true);
+
+        assertEquals(new AsciiString("request-target.example:8080"), out.authority());
     }
 
     @Test
