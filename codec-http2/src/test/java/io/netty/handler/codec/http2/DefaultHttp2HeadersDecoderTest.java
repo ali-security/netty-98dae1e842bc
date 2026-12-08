@@ -30,6 +30,7 @@ import static io.netty.handler.codec.http2.Http2TestUtil.randomBytes;
 import static io.netty.util.CharsetUtil.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for {@link DefaultHttp2HeadersDecoder}.
@@ -139,6 +140,53 @@ public class DefaultHttp2HeadersDecoderTest {
                 }
             });
             assertEquals(Http2Error.PROTOCOL_ERROR, e.error());
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void illegalHeaderValuesMustFailValidation() throws Exception {
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(), encode(b("headername"), b("fo\no")));
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(true), encode(b("headername"), b("fo\no")));
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(true, MAX_HEADER_LIST_SIZE),
+            encode(b("headername"), b("fo\no")));
+    }
+
+    @Test
+    public void illegalHeaderValuesMustFailValidationForAllDefaultDecoders() throws Exception {
+        // This is the decoder Http2ConnectionHandlerBuilder (and the other builders) create by default.
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(true, MAX_HEADER_LIST_SIZE, -1),
+                encode(b("headername"), b("fo\r\nx-injected: 1")));
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(),
+                encode(b(":method"), b("GET"), b(":path"), b("/foo\r\nx-injected: 1")));
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(), encode(b("headername"), b("fo\0o")));
+        verifyValidationFails(new DefaultHttp2HeadersDecoder(), encode(b("headername"), b("fo\ro")));
+    }
+
+    @Test
+    public void illegalHeaderValuesAreAllowedWhenValidationIsDisabled() throws Exception {
+        ByteBuf buf = encode(b("headername"), b("fo\no"));
+        try {
+            Http2Headers headers = new DefaultHttp2HeadersDecoder(false).decodeHeaders(1, buf);
+            assertEquals("fo\no", headers.get("headername").toString());
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static void verifyValidationFails(final DefaultHttp2HeadersDecoder decoder, final ByteBuf buf) {
+        try {
+            Http2Exception e = assertThrows(Http2Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    decoder.decodeHeaders(1, buf);
+                }
+            });
+            // HpackDecoder does not turn an IllegalArgumentException thrown by Http2Headers.add(...) into a stream
+            // error here, so DefaultHttp2HeadersDecoder reports it as a connection error.
+            assertEquals(Http2Error.COMPRESSION_ERROR, e.error());
+            assertTrue(e.getCause() instanceof IllegalArgumentException);
         } finally {
             buf.release();
         }

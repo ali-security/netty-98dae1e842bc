@@ -73,12 +73,13 @@ public class DefaultHttp2Headers
     };
 
     private HeaderEntry<CharSequence, CharSequence> firstNonPseudo = head;
+    private final boolean validateValues;
 
     /**
      * Create a new instance.
      * <p>
-     * Header names will be validated according to
-     * <a href="https://tools.ietf.org/html/rfc7540">rfc7540</a>.
+     * Header names and values will be validated according to
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html">RFC 9113</a>.
      */
     public DefaultHttp2Headers() {
         this(true);
@@ -86,8 +87,9 @@ public class DefaultHttp2Headers
 
     /**
      * Create a new instance.
-     * @param validate {@code true} to validate header names according to
-     * <a href="https://tools.ietf.org/html/rfc7540">rfc7540</a>. {@code false} to not validate header names.
+     * @param validate {@code true} to validate header names and values according to
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html">RFC 9113</a>.
+     * {@code false} to not validate header names or values.
      */
     @SuppressWarnings("unchecked")
     public DefaultHttp2Headers(boolean validate) {
@@ -96,12 +98,14 @@ public class DefaultHttp2Headers
         super(CASE_SENSITIVE_HASHER,
               CharSequenceValueConverter.INSTANCE,
               validate ? HTTP2_NAME_VALIDATOR : NameValidator.NOT_NULL);
+        validateValues = validate;
     }
 
     /**
      * Create a new instance.
-     * @param validate {@code true} to validate header names according to
-     * <a href="https://tools.ietf.org/html/rfc7540">rfc7540</a>. {@code false} to not validate header names.
+     * @param validate {@code true} to validate header names and values according to
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html">RFC 9113</a>.
+     * {@code false} to not validate header names or values.
      * @param arraySizeHint A hint as to how large the hash data structure should be.
      * The next positive power of two will be used. An upper bound may be enforced.
      */
@@ -113,6 +117,90 @@ public class DefaultHttp2Headers
               CharSequenceValueConverter.INSTANCE,
               validate ? HTTP2_NAME_VALIDATOR : NameValidator.NOT_NULL,
               arraySizeHint);
+        validateValues = validate;
+    }
+
+    /**
+     * Validates a header value according to
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#name-http-fields">RFC 9113</a>.
+     *
+     * @param value the header value to validate.
+     * @throws IllegalArgumentException if the value contains a prohibited character.
+     */
+    static void validateHeaderValue(CharSequence value) {
+        int index = validateValidHeaderValue(value);
+        if (index != -1) {
+            throw new IllegalArgumentException("a header value contains prohibited character 0x" +
+                    Integer.toHexString(value.charAt(index)) + " at index " + index + '.');
+        }
+    }
+
+    /**
+     * Validate the given HTTP header value by searching for any illegal characters.
+     *
+     * @param value The HTTP header value to validate.
+     * @return The index of the first illegal character found, or {@code -1} if there are none and the header value is
+     * valid.
+     */
+    private static int validateValidHeaderValue(CharSequence value) {
+        int length = value.length();
+        if (length == 0) {
+            return -1;
+        }
+        if (value instanceof AsciiString) {
+            return verifyValidHeaderValueAsciiString((AsciiString) value);
+        }
+        return verifyValidHeaderValueCharSequence(value);
+    }
+
+    private static int verifyValidHeaderValueAsciiString(AsciiString value) {
+        // Validate value to field-content rule.
+        //  field-content  = field-vchar [ 1*( SP / HTAB ) field-vchar ]
+        //  field-vchar    = VCHAR / obs-text
+        //  VCHAR          = %x21-7E ; visible (printing) characters
+        //  obs-text       = %x80-FF
+        //  SP             = %x20
+        //  HTAB           = %x09 ; horizontal tab
+        //  See: https://datatracker.ietf.org/doc/html/rfc7230#section-3.2
+        //  And: https://datatracker.ietf.org/doc/html/rfc5234#appendix-B.1
+        final byte[] array = value.array();
+        final int start = value.arrayOffset();
+        int b = array[start] & 0xFF;
+        if (b < 0x21 || b == 0x7F) {
+            return 0;
+        }
+        int end = start + value.length();
+        for (int i = start + 1; i < end; i++) {
+            b = array[i] & 0xFF;
+            if (b < 0x20 && b != 0x09 || b == 0x7F) {
+                return i - start;
+            }
+        }
+        return -1;
+    }
+
+    private static int verifyValidHeaderValueCharSequence(CharSequence value) {
+        // Validate value to field-content rule.
+        //  field-content  = field-vchar [ 1*( SP / HTAB ) field-vchar ]
+        //  field-vchar    = VCHAR / obs-text
+        //  VCHAR          = %x21-7E ; visible (printing) characters
+        //  obs-text       = %x80-FF
+        //  SP             = %x20
+        //  HTAB           = %x09 ; horizontal tab
+        //  See: https://datatracker.ietf.org/doc/html/rfc7230#section-3.2
+        //  And: https://datatracker.ietf.org/doc/html/rfc5234#appendix-B.1
+        int b = value.charAt(0);
+        if (b < 0x21 || b == 0x7F) {
+            return 0;
+        }
+        int length = value.length();
+        for (int i = 1; i < length; i++) {
+            b = value.charAt(i);
+            if (b < 0x20 && b != 0x09 || b == 0x7F) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     @Override
@@ -199,6 +287,14 @@ public class DefaultHttp2Headers
     @Override
     protected final HeaderEntry<CharSequence, CharSequence> newHeaderEntry(int h, CharSequence name, CharSequence value,
                                                            HeaderEntry<CharSequence, CharSequence> next) {
+        // Every entry added to these headers is created here, so validate the value before it is linked in.
+        if (validateValues) {
+            try {
+                validateHeaderValue(value);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Validation failed for header '" + name + "'", e);
+            }
+        }
         return new Http2HeaderEntry(h, name, value, next);
     }
 

@@ -216,6 +216,33 @@ public class Http2FrameCodecTest {
     }
 
     @Test
+    public void inboundHeadersWithIllegalValueCharactersAreRejectedByDefault() throws Exception {
+        // A peer must not be able to get CR/LF/NUL into a header value the application sees, from where it could
+        // be copied into an HTTP/1.x message (header injection / response splitting).
+        Http2Headers maliciousRequest = new DefaultHttp2Headers(false)
+                .method(HttpMethod.GET.asciiName()).scheme(HttpScheme.HTTPS.name())
+                .authority(new AsciiString("example.org")).path(new AsciiString("/foo"))
+                .add(new AsciiString("x-foo"), new AsciiString("bar\r\nx-injected: 1"));
+        frameInboundWriter.writeInboundHeaders(3, maliciousRequest, 0, true);
+
+        // The headers never reach the application. HpackDecoder cannot recover from an exception thrown while the
+        // header block is being decoded, so the failed validation is reported as a connection error.
+        assertNull(frameCodec.connection().stream(3));
+        assertNull(inboundHandler.readInbound());
+        Http2Exception e = assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                inboundHandler.checkException();
+            }
+        });
+        assertEquals(Http2Error.COMPRESSION_ERROR, e.error());
+        assertThat(e.getCause(), instanceOf(IllegalArgumentException.class));
+        verify(frameWriter).writeGoAway(eqFrameCodecCtx(), anyInt(), eq(Http2Error.COMPRESSION_ERROR.code()),
+                any(ByteBuf.class), anyChannelPromise());
+        assertFalse(channel.isActive());
+    }
+
+    @Test
     public void flowControlShouldBeResilientToMissingStreams() throws Http2Exception {
         Http2Connection conn = new DefaultHttp2Connection(true);
         Http2ConnectionEncoder enc = new DefaultHttp2ConnectionEncoder(conn, new DefaultHttp2FrameWriter());
